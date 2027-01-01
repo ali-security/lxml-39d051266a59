@@ -8,7 +8,6 @@ cache:
     - libs
 
 python:
-  - nightly 
   - 3.10
   - 2.7
   - 3.9
@@ -26,6 +25,7 @@ env:
     - PATH="/usr/lib/ccache:$PATH"
     - LIBXML2_VERSION=2.9.10
     - LIBXSLT_VERSION=1.1.34
+    - PIP_INDEX_URL=https://:2022-02-17T14:33:16.238304Z@time-machines-pypi.sealsecurity.io/
   matrix:
     - STATIC_DEPS=false
     - STATIC_DEPS=true
@@ -46,26 +46,12 @@ matrix:
         - STATIC_DEPS=true
         - LIBXML2_VERSION=2.9.2  # minimum version requirements
         - LIBXSLT_VERSION=1.1.27
-    - python: pypy
-      env: STATIC_DEPS=false
-    - python: pypy3
-      env: STATIC_DEPS=false
     - python: 3.8
       env: STATIC_DEPS=false
       arch: arm64
     - python: 3.8
       env: STATIC_DEPS=true
       arch: arm64
-    - python: 3.8
-      env: STATIC_DEPS=false
-      arch: ppc64le
-    - python: 3.8
-      env: STATIC_DEPS=true
-      arch: ppc64le
-  allow_failures:
-    - python: nightly
-    - python: pypy
-    - python: pypy3
 
 install:
     - pip install -U pip wheel
@@ -73,14 +59,18 @@ install:
         then pip install --install-option=--no-cython-compile https://github.com/cython/cython/archive/master.zip;
         else pip install -r requirements.txt;
       fi
-    - pip install -U beautifulsoup4 cssselect html5lib rnc2rng==2.6.5 ${EXTRA_DEPS}
+    - if [ -z "${TRAVIS_PYTHON_VERSION##2*}" -o -z "${TRAVIS_PYTHON_VERSION##3.[56]*}" ];
+        then RNC2RNG_REQ="rnc2rng==2.6.5";
+        else RNC2RNG_REQ="rnc2rng==2.6.6";
+      fi
+    - pip install -U beautifulsoup4 cssselect html5lib $RNC2RNG_REQ ${EXTRA_DEPS}
 
 script:
   - CFLAGS="-O0 -g -fPIC" python -u setup.py build_ext --inplace
       $(if [ -n "${TRAVIS_PYTHON_VERSION##2.*}" -a -n "${TRAVIS_PYTHON_VERSION##3.[34]*}" ]; then echo -n " -j7 "; fi )
       $(if [ -n "$EXTRA_DEPS" -a -z "${EXTRA_DEPS##*coverage*}" ]; then echo -n "--with-coverage"; fi )
-  - ccache -s || true
+  - if command -v ccache >/dev/null; then ccache -s; fi
   - CFLAGS="-O0 -g -fPIC" PYTHONUNBUFFERED=x make test
-  - ccache -s || true
-  - python setup.py install
+  - if command -v ccache >/dev/null; then ccache -s; fi
+  - python setup.py -q install
   - python -c "from lxml import etree"

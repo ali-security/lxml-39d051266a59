@@ -4964,6 +4964,16 @@ if ElementTree:
     if hasattr(ElementTree, 'XMLPullParser'):
         class ElementTreePullTestCase(_XMLPullParserTest):
             etree = ElementTree
+
+            # Seal: stdlib-only environment skip. CPython >= 3.8.19/3.9.19/3.10.14
+            # links expat >= 2.6 with reparse deferral, so xml.etree's XMLPullParser
+            # buffers small chunks and the expected 'end' events arrive later.
+            @unittest.skipIf(
+                hasattr(__import__('xml.parsers.expat', fromlist=['ParserCreate']).ParserCreate(),
+                        'GetReparseDeferralEnabled'),
+                "stdlib XMLPullParser delays events under expat reparse deferral")
+            def test_simple_xml(self):
+                super(ElementTreePullTestCase, self).test_simple_xml()
     else:
         ElementTreePullTestCase = None
 

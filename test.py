@@ -439,6 +439,14 @@ class CustomTestRunner(unittest.TextTestRunner):
             self.stream.writeln(")")
         elif not self.cfg.quiet:
             self.stream.writeln("OK")
+        skipped = getattr(result, 'skipped', [])
+        if skipped:
+            self.stream.writeln("SKIPPED %d test%s:" % (len(skipped), len(skipped) != 1 and "s" or ""))
+            for skipped_test, reason in skipped:
+                self.stream.writeln("  SKIP %s: %s" % (skipped_test, reason))
+        self.stream.writeln("TEST SUMMARY: ran=%d passed=%d failures=%d errors=%d skipped=%d" % (
+            run, run - len(result.failures) - len(result.errors) - len(skipped),
+            len(result.failures), len(result.errors), len(skipped)))
         return result
 
     def _makeResult(self):

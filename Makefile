@@ -15,6 +15,13 @@ CYTHON3_WITH_COVERAGE?=$(shell $(PYTHON3) -c 'import Cython.Coverage; import sys
 PYTHON_BUILD_VERSION ?= *
 MANYLINUX_LIBXML2_VERSION=2.9.12
 MANYLINUX_LIBXSLT_VERSION=1.1.34
+# Seal: zlib/libiconv releases current when 4.8.0 was published (the build otherwise takes today's latest)
+MANYLINUX_ZLIB_VERSION=1.2.11
+MANYLINUX_LIBICONV_VERSION=1.16
+# Seal: optional ':<tag>' suffix pinning the manylinux image (the image's bare name stays the make target)
+MANYLINUX_IMAGE_TAG?=
+# Seal: optional PyPy release to install over the image's PyPy 3.7/3.8 (see tools/manylinux/build-wheels.sh)
+MANYLINUX_PYPY_RELEASE?=
 MANYLINUX_CFLAGS=-O3 -g1 -pipe -fPIC -flto
 MANYLINUX_LDFLAGS=-flto
 
@@ -60,7 +67,6 @@ qemu-user-static:
 	docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
 
 wheel_manylinux: $(addprefix wheel_,$(MANYLINUX_IMAGES))
-$(addprefix wheel_,$(filter-out %_x86_64, $(filter-out %_i686, $(MANYLINUX_IMAGES)))): qemu-user-static
 
 wheel_%: dist/lxml-$(LXMLVERSION).tar.gz
 	time docker run --rm -t \
@@ -72,9 +78,12 @@ wheel_%: dist/lxml-$(LXMLVERSION).tar.gz
 		-e LDFLAGS="$(MANYLINUX_LDFLAGS)" \
 		-e LIBXML2_VERSION="$(MANYLINUX_LIBXML2_VERSION)" \
 		-e LIBXSLT_VERSION="$(MANYLINUX_LIBXSLT_VERSION)" \
+		-e ZLIB_VERSION="$(MANYLINUX_ZLIB_VERSION)" \
+		-e LIBICONV_VERSION="$(MANYLINUX_LIBICONV_VERSION)" \
+		-e PYPY_RELEASE="$(MANYLINUX_PYPY_RELEASE)" \
 		-e PYTHON_BUILD_VERSION="$(PYTHON_BUILD_VERSION)" \
 		-e WHEELHOUSE=$(subst wheel_,wheelhouse/,$@) \
-		quay.io/pypa/$(subst wheel_,,$@) \
+		quay.io/pypa/$(subst wheel_,,$@)$(MANYLINUX_IMAGE_TAG) \
 		bash /io/tools/manylinux/build-wheels.sh /io/$<
 
 wheel:

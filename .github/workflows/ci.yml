@@ -1,134 +1,153 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'test.py selector (module path regex, optionally followed by a test name regex); empty runs the full suite'
+        required: false
+        default: ''
 
+env:
+  # Seal: resolve Python build/test dependencies as of the 4.8.0 release date
+  PIP_INDEX_URL: https://:2022-02-17T14:33:16.238304Z@time-machines-pypi.sealsecurity.io/
+
+# Seal: upstream's ubuntu-18.04/macos-10.15 test matrix (tools/ci-run.sh) cannot run on today's
+# runners (retired images, gcc-8 PPA and pinned libxml2 2.9.4 apt packages, no Python 2.7/3.5/3.6).
+# Its Linux coverage (Python 2.7, 3.5-3.10, STATIC_DEPS true/false) runs on Travis (.travis.yml) and
+# its macOS coverage in wheels.yml's non-Linux job.  This workflow carries the Windows legs that
+# upstream ran on AppVeyor (appveyor.yml): build the wheel, build in place, run the full test suite.
 jobs:
   ci:
     strategy:
       # Allows for matrix sub-jobs to fail without canceling the rest
       fail-fast: false
 
-      # MATRIX:
-      # =======
-      # Required parameters:
-      #  os                  the os to run on
-      #  python-version      the python version to use
-      #  backend             the backend to use
-      #  env                 any additional env variables. Set to '{}' for none
-      # Optional parameters:
-      #  allowed_failure     whether the job is allowed to fail
-      #  extra_hash          extra hash str to differentiate from other caches with similar name (must always start with '-')
       matrix:
-        # Tests [amd64]
-        #
-        os: [ubuntu-18.04, macos-10.15]
-        python-version: [2.7, 3.5, 3.6, 3.7, 3.8, 3.9, "3.10"]  # quotes to avoid being interpreted as the number 3.1
-        env: [{ STATIC_DEPS: true }, { STATIC_DEPS: false }]
+        python-version: ["2.7", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10"]
+        architecture: [x86, x64]
 
-        include:
-          # Coverage setup
-          - os: ubuntu-18.04
-            python-version: 3.9
-            env: { COVERAGE: true }
-            extra_hash: "-coverage"
-            allowed_failure: true   # shouldn't fail but currently does...
-          - os: ubuntu-18.04
-            python-version: 3.9
-            env: { STATIC_DEPS: false, EXTRA_DEPS: "docutils pygments sphinx sphinx-rtd-theme" }
-            extra_hash: "-docs"
-            allowed_failure: true   # shouldn't fail but currently does...
-          # Old library setup with minimum version requirements
-          - os: ubuntu-18.04
-            python-version: 3.9
-            env: {
-              STATIC_DEPS: true,
-              LIBXML2_VERSION: 2.9.2,
-              LIBXSLT_VERSION: 1.1.27,
-            }
-            extra_hash: "-oldlibs"
-            allowed_failure: true   # shouldn't fail but currently does...
-          # Ubuntu sub-jobs:
-          # ================
-          # Pypy
-          - os: ubuntu-18.04
-            python-version: pypy-2.7
-            env: { STATIC_DEPS: false }
-            allowed_failure: true
-          - os: ubuntu-18.04
-            python-version: pypy-3.7
-            env: { STATIC_DEPS: false }
-            allowed_failure: true
-
-          # MacOS sub-jobs
-          # ==============
-          - os: macos-10.15
-            allowed_failure: true   # Unicode parsing fails in Py3
-
-    # This defaults to 360 minutes (6h) which is way too long and if a test gets stuck, it can block other pipelines.
-    # From testing, the runs tend to take ~3 minutes, so a limit of 20 minutes should be enough. This can always be
-    # changed in the future if needed.
-    timeout-minutes: 20
-    runs-on: ${{ matrix.os }}
-
-    env:
-      OS_NAME: ${{ matrix.os }}
-      PYTHON_VERSION: ${{ matrix.python-version }}
-      MACOSX_DEPLOYMENT_TARGET: 10.14
-      LIBXML2_VERSION: 2.9.10
-      LIBXSLT_VERSION: 1.1.34
-      COVERAGE: false
-      GCC_VERSION: 8
-      USE_CCACHE: 1
-      CCACHE_SLOPPINESS: "pch_defines,time_macros"
-      CCACHE_COMPRESS: 1
-      CCACHE_MAXSIZE: "100M"
+    timeout-minutes: 50
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout repo
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
       - name: Setup python
-        uses: actions/setup-python@v2
+        if: matrix.python-version != '2.7'
+        uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          architecture: ${{ matrix.architecture }}
+          # pip 9 (Python 3.5) has no 'pip cache dir', which setup-python's pip cache needs
+          cache: ${{ matrix.python-version != '3.5' && 'pip' || '' }}
 
-      - name: Cache [ccache]
-        uses: pat-s/always-upload-cache@v2.1.3
-        if: startsWith(runner.os, 'Linux')
-        with:
-          path: ~/.ccache
-          key: ${{ runner.os }}-ccache${{ matrix.extra_hash }}-${{ matrix.python-version }}-${{ hashFiles('.github/workflows/ci.yml', 'tools/ci-run.sh') }}
+      - name: Set up Python 2.7 (python.org installer; setup-python has no 2.7)
+        if: matrix.python-version == '2.7'
+        shell: pwsh
+        run: |
+          if ("${{ matrix.architecture }}" -eq "x86") { $msi = "python-2.7.18.msi"; $bits = "32" } else { $msi = "python-2.7.18.amd64.msi"; $bits = "64" }
+          $target = "C:\Python27-${{ matrix.architecture }}"
+          $msiPath = Join-Path $env:RUNNER_TEMP $msi
+          Invoke-WebRequest -Uri "https://www.python.org/ftp/python/2.7.18/$msi" -OutFile $msiPath
+          $p = Start-Process msiexec -ArgumentList "/i","`"$msiPath`"","/qn","ALLUSERS=1","TARGETDIR=$target" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Python 2.7 MSI install failed: $($p.ExitCode)" }
+          $got = (& "$target\python.exe" -c "import struct; print(struct.calcsize('P') * 8)").Trim()
+          if ($got -ne $bits) { throw "Python 2.7 bitness $got, expected $bits" }
+          "$target" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$target\Scripts" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & "$target\python.exe" -m ensurepip
+          if ($LASTEXITCODE -ne 0) { throw "ensurepip failed" }
 
-      - name: Run CI
-        continue-on-error: ${{ matrix.allowed_failure || false }}
-        env: ${{ matrix.env }}
-        run: bash ./tools/ci-run.sh
+      - name: Install the Visual C++ Compiler for Python 2.7
+        # The published cp27 wheels link MSVCR90 (AppVeyor's "Visual Studio 2013" image); machine-wide
+        # install so setuptools' find_vcvarsall finds it. download.microsoft.com no longer serves it.
+        if: matrix.python-version == '2.7'
+        shell: pwsh
+        run: |
+          $url = "https://web.archive.org/web/20210106040224id_/https://download.microsoft.com/download/7/9/6/796EF2E4-801B-4FC4-AB28-B59FBF6D907B/VCForPython27.msi"
+          $msiPath = Join-Path $env:RUNNER_TEMP "VCForPython27.msi"
+          Invoke-WebRequest -Uri $url -OutFile $msiPath
+          if ((Get-Item $msiPath).Length -ne 87891968) { throw "VCForPython27.msi download has the wrong size" }
+          $p = Start-Process msiexec -ArgumentList "/i","`"$msiPath`"","/qn","ALLUSERS=1" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "VCForPython27.msi install failed: $($p.ExitCode)" }
 
-      - name: Build docs
-        if: contains( env.EXTRA_DEPS, 'sphinx')
-        run: make html
+      - name: Use the MSVC 14.29 (VS 2019) toolset
+        # The prebuilt libxml2-win-binaries 2021.11.21 libraries contain LTCG objects compiled by
+        # MSVC 14.29 (AppVeyor's "Visual Studio 2019" image); a newer linker rejects them (C1047).
+        if: matrix.python-version != '2.7'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = (& $vswhere -latest -products '*' -property installationPath | Select-Object -First 1)
+          $toolsRoot = Join-Path $vsPath "VC\Tools\MSVC"
+          if (-not (Get-ChildItem $toolsRoot -Directory | Where-Object { $_.Name -like "14.29.*" })) {
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $p = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList "modify","--installPath","`"$vsPath`"","--add","Microsoft.VisualStudio.Component.VC.14.29.16.11.x86.x64","--quiet","--norestart","--nocache"
+            if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "vs_installer failed: $($p.ExitCode)" }
+          }
+          $toolset = Get-ChildItem $toolsRoot -Directory | Where-Object { $_.Name -like "14.29.*" } | Select-Object -First 1
+          if (-not $toolset) { throw "MSVC 14.29 toolset missing" }
+          Write-Host "Toolset: $($toolset.Name)"
+          $vcvarsall = Join-Path $vsPath "VC\Auxiliary\Build\vcvarsall.bat"
+          $envDump = & cmd /c "`"$vcvarsall`" ${{ matrix.architecture }} -vcvars_ver=14.29 > nul 2>&1 && set"
+          if ($LASTEXITCODE -ne 0) { throw "vcvarsall failed" }
+          foreach ($line in $envDump) {
+            if ($line -match "^(PATH|INCLUDE|LIB|LIBPATH|VSINSTALLDIR|VCINSTALLDIR|VCToolsVersion|VCToolsInstallDir|WindowsSdkDir|WindowsSDKVersion|UCRTVersion|UniversalCRTSdkDir)=(.*)$") {
+              "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            }
+          }
+          "DISTUTILS_USE_SDK=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "MSSdk=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Upload docs
-        uses: actions/upload-artifact@v2
-        if: ${{ matrix.extra_hash == '-docs' }}
-        with:
-          name: website_html
-          path: doc/html
-          if-no-files-found: ignore
+      # appveyor.yml install / build_script / test, verbatim apart from the pinned wheel/setuptools
+      # versions (wheel==0.37.1 stamped the released wheels' "Generator:" line; setuptools newer than
+      # the release drops "Platform: UNKNOWN" from METADATA).  The compile steps run in pwsh, one
+      # command per step: in Git bash, Git's /usr/bin/link.exe shadows the MSVC linker.
+      - name: Install dependencies
+        run: |
+          python -m pip install -U pip "wheel==0.37.1" "setuptools<=60.9.3"
+          python -m pip install -r requirements.txt
+          # Seal: test-only dependencies (as Travis installs them), so the html5lib/bs4/cssselect tests run
+          python -m pip install beautifulsoup4 cssselect html5lib
 
-      - name: Upload Coverage Report
-        uses: actions/upload-artifact@v2
-        with:
-          name: pycoverage_html
-          path: coverage*
-          if-no-files-found: ignore
+      - name: Fix the Python 3.5 hash seed
+        # Seal: buildlibxml.py returns the Windows libraries in a dict, and on Python 3.5 its
+        # iteration order follows the randomized str hash.  That order decides which of
+        # libxml2's and libxslt's identically named pattern.h lands in the wheel: the published
+        # cp35 win32 wheel ships libxslt's, the win_amd64 one libxml2's.  Seed 0 iterates
+        # libxslt first, seed 1 libxml2 first.
+        if: matrix.python-version == '3.5'
+        run: echo "PYTHONHASHSEED=${{ matrix.architecture == 'x86' && 'zero' || 'one' }}" | sed 's/=zero/=0/; s/=one/=1/' >> "$GITHUB_ENV"
+
+      - name: Build wheel
+        shell: pwsh
+        # Seal: setuptools' own distutils (the default from setuptools 60, the release-era version on
+        # 3.7+) builds with the dynamic CRT (/MD) that the prebuilt libraries use; 3.5/3.6 only reach
+        # setuptools 50/59, whose default stdlib distutils links the static vcruntime (LNK2001
+        # __except_handler4_common on win32).  Ignored by Python 2.7's setuptools 44.
+        env: { SETUPTOOLS_USE_DISTUTILS: local }
+        run: python -u setup.py bdist_wheel --static-deps
 
       - name: Upload Wheel
-        uses: actions/upload-artifact@v2
-        if: ${{ matrix.env.STATIC_DEPS == 'true' && env.COVERAGE == 'false' }}
+        uses: actions/upload-artifact@v4
         with:
-          name: wheels-${{ runner.os }}
+          name: wheels-${{ runner.os }}-${{ matrix.python-version }}-${{ matrix.architecture }}
           path: dist/*.whl
-          if-no-files-found: ignore
+          if-no-files-found: error
+
+      - name: Build in place
+        shell: pwsh
+        env: { SETUPTOOLS_USE_DISTUTILS: local }
+        run: python -u setup.py build_ext --inplace --static-deps
+
+      - name: Run tests
+        shell: pwsh
+        env: { PYTHONIOENCODING: utf-8 }
+        run: python -u test.py -vv -p ${{ inputs.test-filter }}

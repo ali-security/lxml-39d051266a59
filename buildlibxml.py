@@ -25,18 +25,37 @@ except:
 
 # use pre-built libraries on Windows
 
+# Seal: the libxml2-win-binaries release that was the newest one when lxml 4.8.0
+# was published (2022-02-17).  The GitHub releases HTML page no longer lists the
+# assets inline, so scanning it for the newest release no longer works, and a
+# newer drop would also embed different library versions than the released wheels.
+WIN_BINARIES_RELEASE_TAG = "2021.11.21"
+WIN_BINARIES_RELEASE_ASSETS = [
+    "%s-%s.%s%s.zip" % (libname, version, vs, arch)
+    for libname, version in [("iconv", "1.14"), ("libxml2", "2.9.12-1"),
+                             ("libxslt", "1.1.34"), ("zlib", "1.2.11")]
+    for vs in ("", "vs2008.")
+    for arch in ("win32", "win64")
+]
+
+
+def duplicate_pdb_files(directory):
+    # Seal: the drop ships e.g. 'iconv_a.pdb' while the objects inside
+    # 'iconv_a.lib' reference 'libiconv_a.pdb' (MSVC C1090 otherwise).
+    import shutil
+    for dir_path, _dirs, filenames in os.walk(directory):
+        for filename in filenames:
+            if filename.endswith('.pdb') and not filename.startswith('lib'):
+                target = os.path.join(dir_path, 'lib' + filename)
+                if not os.path.exists(target):
+                    shutil.copyfile(os.path.join(dir_path, filename), target)
+
+
 def download_and_extract_windows_binaries(destdir):
     url = "https://github.com/lxml/libxml2-win-binaries/releases"
-    filenames = list(_list_dir_urllib(url))
-
-    release_path = "/download/%s/" % find_max_version(
-        "library release", filenames, re.compile(r"/releases/tag/([0-9.]+[0-9])$"))
+    release_path = "/download/%s/" % WIN_BINARIES_RELEASE_TAG
     url += release_path
-    filenames = [
-        filename.rsplit('/', 1)[1]
-        for filename in filenames
-        if release_path in filename
-    ]
+    filenames = list(WIN_BINARIES_RELEASE_ASSETS)
 
     if platform.machine() == 'ARM64':
         arch = "win-arm64"
@@ -66,9 +85,19 @@ def download_and_extract_windows_binaries(destdir):
             print('Using local copy of  "{}"'.format(srcfile))
         else:
             print('Retrieving "%s" to "%s"' % (srcfile, destfile))
-            urlcleanup()  # work around FTP bug 27973 in Py2.7.12+
-            urlretrieve(srcfile, destfile)
+            for attempt in range(5):
+                try:
+                    urlcleanup()  # work around FTP bug 27973 in Py2.7.12+
+                    urlretrieve(srcfile, destfile)
+                    break
+                except Exception as exc:
+                    if attempt == 4:
+                        raise
+                    print('Download failed (%s), retrying' % exc)
+                    import time
+                    time.sleep(10 * (attempt + 1))
         d = unpack_zipfile(destfile, destdir)
+        duplicate_pdb_files(d)
         libs[libname] = d
 
     return libs
@@ -123,7 +152,7 @@ def get_prebuilt_libxml2xslt(download_dir, static_include_dirs, static_library_d
 LIBXML2_LOCATION = 'http://xmlsoft.org/sources/'
 LIBXSLT_LOCATION = 'http://xmlsoft.org/sources/'
 LIBICONV_LOCATION = 'https://ftp.gnu.org/pub/gnu/libiconv/'
-ZLIB_LOCATION = 'https://zlib.net/'
+ZLIB_LOCATION = 'https://zlib.net/fossils/'  # Seal: zlib.net/ only serves the current release
 match_libfile_version = re.compile('^[^-]*-([.0-9-]+)[.].*').match
 
 
